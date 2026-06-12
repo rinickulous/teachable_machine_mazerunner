@@ -115,6 +115,82 @@
   }
   label { font-size: 13px; }
   #confidence-slider { width: 100%; }
+
+  /* Test mode styles */
+  #test-panel {
+    width: 100%;
+    max-width: 900px;
+    margin: 20px auto 0;
+    display: none;
+  }
+  #test-panel.active { display: block; }
+  .test-controls {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 12px;
+    align-items: center;
+  }
+  .gesture-btn {
+    background: rgba(255,255,255,0.15);
+    border: 2px solid transparent;
+    padding: 8px 16px;
+    font-size: 18px;
+  }
+  .gesture-btn.selected {
+    background: #4ecdc4;
+    border-color: #fff;
+    color: #000;
+  }
+  .confusion-table {
+    width: 100%;
+    border-collapse: collapse;
+    margin-top: 10px;
+    font-size: 14px;
+  }
+  .confusion-table th, .confusion-table td {
+    padding: 8px;
+    text-align: center;
+    border: 1px solid rgba(255,255,255,0.2);
+  }
+  .confusion-table th {
+    background: rgba(0,0,0,0.3);
+  }
+  .confusion-table td.diagonal-good { background: rgba(78, 205, 196, 0.4); font-weight: bold; }
+  .confusion-table td.confused { background: rgba(255, 107, 53, 0.4); font-weight: bold; }
+  .test-instructions {
+    background: rgba(0,0,0,0.2);
+    padding: 12px;
+    border-radius: 8px;
+    margin-bottom: 12px;
+    font-size: 13px;
+    line-height: 1.5;
+  }
+  #recording-indicator {
+    display: inline-block;
+    padding: 4px 12px;
+    background: #ff4444;
+    border-radius: 12px;
+    font-size: 13px;
+    font-weight: bold;
+    margin-left: 8px;
+    animation: pulse 1s infinite;
+    display: none;
+  }
+  #recording-indicator.active { display: inline-block; }
+  @keyframes pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.5; }
+  }
+  .insight-box {
+    background: rgba(255, 224, 102, 0.15);
+    border-left: 4px solid #ffe066;
+    padding: 10px 14px;
+    margin-top: 12px;
+    font-size: 13px;
+    line-height: 1.5;
+    border-radius: 4px;
+  }
 </style>
 </head>
 <body>
@@ -135,9 +211,29 @@
   <input type="text" id="model-url" placeholder="Paste Teachable Machine model URL (e.g. https://teachablemachine.withgoogle.com/models/XXXX/)" />
   <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
     <button id="start-btn">Start Webcam & Load Model</button>
+    <button id="test-mode-btn" style="background:#6c5ce7;">🔬 Toggle Test Mode</button>
     <label>Confidence threshold: <span id="conf-val">0.80</span></label>
     <input type="range" id="confidence-slider" min="0.5" max="0.99" step="0.01" value="0.80" style="width: 200px;">
   </div>
+</div>
+
+<div class="panel" id="test-panel">
+  <h3 style="margin-top:0">🔬 Model Test Lab <span id="recording-indicator">● RECORDING</span></h3>
+  <div class="test-instructions">
+    <strong>How to test your model:</strong> Click a gesture button below to tell the system what you're <em>about</em> to show. Then hold that gesture in front of the camera for 5–10 seconds. The table will record what your model actually predicted. Do this for each direction to see which ones get confused!
+  </div>
+  <div class="test-controls">
+    <span style="font-weight:bold;">I'm showing:</span>
+    <button class="gesture-btn" data-gesture="Up">⬆️ Up</button>
+    <button class="gesture-btn" data-gesture="Down">⬇️ Down</button>
+    <button class="gesture-btn" data-gesture="Left">⬅️ Left</button>
+    <button class="gesture-btn" data-gesture="Right">➡️ Right</button>
+    <button class="gesture-btn" data-gesture="None">⏸️ None</button>
+    <button id="stop-recording-btn" style="background:#888;">Stop</button>
+    <button id="reset-stats-btn" style="background:#888;">Clear Stats</button>
+  </div>
+  <div id="confusion-display"></div>
+  <div id="insight-display"></div>
 </div>
 
 <div id="status">Paste a model URL above to begin</div>
@@ -348,7 +444,18 @@ async function predict() {
     </div>
   `).join('');
 
-  // act on prediction
+  // record for test mode (if active)
+  if (testMode.active && testMode.currentLabel) {
+    const predictedName = top.className;
+    if (!testMode.stats[testMode.currentLabel]) testMode.stats[testMode.currentLabel] = {};
+    testMode.stats[testMode.currentLabel][predictedName] =
+      (testMode.stats[testMode.currentLabel][predictedName] || 0) + 1;
+    renderConfusionTable();
+  }
+
+  // act on prediction (skip in test mode so the maze doesn't run while testing)
+  if (testMode.active) return;
+
   const now = Date.now();
   const name = top.className;
   const directions = ['Up', 'Down', 'Left', 'Right'];
@@ -366,6 +473,112 @@ async function predict() {
     // neutral / low confidence - reset so the next gesture registers immediately
     if (now - lastMoveTime > MOVE_COOLDOWN_MS) lastDirection = null;
   }
+}
+
+// ===================== TEST MODE =====================
+const testMode = {
+  active: false,
+  currentLabel: null,  // what gesture the kid says they're showing
+  stats: {}            // stats[trueLabel][predictedLabel] = count
+};
+
+document.getElementById('test-mode-btn').onclick = () => {
+  testMode.active = !testMode.active;
+  document.getElementById('test-panel').classList.toggle('active', testMode.active);
+  document.getElementById('status').textContent = testMode.active
+    ? '🔬 Test Mode ON — pick a gesture below, then show it to the camera'
+    : (model ? '✅ Show an arrow gesture to move!' : 'Paste a model URL above to begin');
+};
+
+document.querySelectorAll('.gesture-btn').forEach(btn => {
+  btn.onclick = () => {
+    document.querySelectorAll('.gesture-btn').forEach(b => b.classList.remove('selected'));
+    btn.classList.add('selected');
+    testMode.currentLabel = btn.dataset.gesture;
+    document.getElementById('recording-indicator').classList.add('active');
+  };
+});
+
+document.getElementById('stop-recording-btn').onclick = () => {
+  testMode.currentLabel = null;
+  document.querySelectorAll('.gesture-btn').forEach(b => b.classList.remove('selected'));
+  document.getElementById('recording-indicator').classList.remove('active');
+};
+
+document.getElementById('reset-stats-btn').onclick = () => {
+  testMode.stats = {};
+  renderConfusionTable();
+};
+
+function renderConfusionTable() {
+  const labels = ['Up', 'Down', 'Left', 'Right', 'None'];
+  // collect all predicted class names that appear (so we handle weirdly-named classes too)
+  const seenPredicted = new Set();
+  for (const trueLabel of Object.keys(testMode.stats)) {
+    for (const predLabel of Object.keys(testMode.stats[trueLabel])) {
+      seenPredicted.add(predLabel);
+    }
+  }
+  const predictedCols = Array.from(seenPredicted).sort();
+
+  let html = '<table class="confusion-table"><thead><tr><th>You showed ↓ / Model said →</th>';
+  for (const col of predictedCols) html += `<th>${col}</th>`;
+  html += '<th>Total</th><th>Accuracy</th></tr></thead><tbody>';
+
+  const confusions = []; // for insight detection
+
+  for (const trueLabel of labels) {
+    const row = testMode.stats[trueLabel];
+    if (!row) continue;
+    const total = Object.values(row).reduce((a, b) => a + b, 0);
+    const correctCount = row[trueLabel] || 0;
+    const accuracy = total > 0 ? (correctCount / total * 100).toFixed(0) : 0;
+
+    html += `<tr><th>${trueLabel}</th>`;
+    for (const col of predictedCols) {
+      const count = row[col] || 0;
+      const pct = total > 0 ? (count / total * 100).toFixed(0) : 0;
+      // case-insensitive match for diagonal
+      const isCorrect = col.toLowerCase() === trueLabel.toLowerCase();
+      let cls = '';
+      if (isCorrect && count > 0) cls = 'diagonal-good';
+      else if (!isCorrect && pct >= 20) {
+        cls = 'confused';
+        confusions.push({ shown: trueLabel, predicted: col, pct: parseInt(pct) });
+      }
+      html += `<td class="${cls}">${count > 0 ? count + ' (' + pct + '%)' : '–'}</td>`;
+    }
+    html += `<td>${total}</td><td><strong>${accuracy}%</strong></td></tr>`;
+  }
+  html += '</tbody></table>';
+  document.getElementById('confusion-display').innerHTML = html;
+
+  // generate insight tips
+  renderInsights(confusions);
+}
+
+function renderInsights(confusions) {
+  const insightEl = document.getElementById('insight-display');
+  if (confusions.length === 0) {
+    insightEl.innerHTML = '';
+    return;
+  }
+  // detect classic mixups
+  const opposites = { 'Up': 'Down', 'Down': 'Up', 'Left': 'Right', 'Right': 'Left' };
+  const tips = new Set();
+  for (const c of confusions) {
+    if (opposites[c.shown] && opposites[c.shown].toLowerCase() === c.predicted.toLowerCase()) {
+      if (c.shown === 'Up' || c.shown === 'Down') {
+        tips.add('🔄 Up/Down confusion: Your model may be looking at where in the frame your card is (high vs low) rather than the arrow itself. Try holding the card at the SAME height for both, but with different arrow directions.');
+      } else {
+        tips.add('🔄 Left/Right confusion: Try retraining with the card centered, and add more samples where you rotate just the card (not your body).');
+      }
+    }
+  }
+  if (tips.size === 0 && confusions.length > 0) {
+    tips.add('💡 Some classes are getting confused. Try adding more varied training samples — different distances, angles, and lighting — and make sure your "None" class includes plenty of variety too.');
+  }
+  insightEl.innerHTML = Array.from(tips).map(t => `<div class="insight-box">${t}</div>`).join('');
 }
 </script>
 
